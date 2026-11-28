@@ -1112,9 +1112,7 @@
       if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
         return [''];
       }
-      return Math.random() < 0.5
-        ? [...PRODUCTION_BACKEND_URLS]
-        : [PRODUCTION_BACKEND_URLS[1], PRODUCTION_BACKEND_URLS[0]];
+      return [...PRODUCTION_BACKEND_URLS];
     }
 
     let _activeBackendUrl = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
@@ -1152,7 +1150,7 @@
       return (backend ? backend : '') + '/unknown-man-and-woman.avif';
     }
 
-    // Set from the /api/schedule response. Only DATE_EVERYONE events send dateEveryone:true.
+    // Loaded from profile or schedule responses. Only DATE_EVERYONE responses send dateEveryone:true.
     let dateEveryoneMode = false;
 
     // Which half of the man-and-woman image to show. The full unsliced image is never shown.
@@ -1240,10 +1238,12 @@
 
       const candidates = getCandidateBackendUrls();
       const currentActive = getActiveBackendUrl();
-      const orderedUrls = [
-        currentActive,
-        ...candidates.filter(u => u !== currentActive)
-      ];
+      const method = String(options.method || 'GET').toUpperCase();
+      const isReadOnlyRequest = method === 'GET' || method === 'HEAD';
+      // Mutations stay on the canonical primary; retrying an ambiguous write can duplicate or split state.
+      const orderedUrls = isReadOnlyRequest
+        ? [currentActive, ...candidates.filter(u => u !== currentActive)]
+        : [candidates[0] || ''];
 
       let lastError = null;
       let lastResponse = null;
@@ -1253,11 +1253,24 @@
         const url = (backend ? backend : '') + endpoint;
         try {
           const res = await fetch(url, options);
-          if (res.status < 500 && res.status !== 429 && res.status !== 404) {
+          let isApplicationError503 = false;
+          if (res.status === 503) {
+            const errorPayload = await res.clone().json().catch(() => null);
+            isApplicationError503 = Boolean(errorPayload && typeof errorPayload === 'object' && (
+              typeof errorPayload.code === 'string'
+              || errorPayload.retryable === true
+              || errorPayload.success === false
+            ));
+          }
+          // Structured application 503s (for example CLOCK_NOT_CALIBRATED) are surfaced, not retried.
+          const isGatewayError = res.status === 502
+            || res.status === 504
+            || (res.status === 503 && !isApplicationError503);
+          if (!isGatewayError) {
             setActiveBackendUrl(backend);
             return res;
           }
-          console.warn(`Backend ${backend || 'local'} returned HTTP ${res.status} for ${endpoint}. Falling back to next server...`);
+          console.warn(`Backend ${backend || 'local'} returned gateway HTTP ${res.status} for ${endpoint}. Falling back to next server...`);
           lastResponse = res;
         } catch (err) {
           console.warn(`Fetch to backend ${backend || 'local'} failed for ${endpoint}:`, err);
@@ -2112,7 +2125,7 @@
       if (!Number.isFinite(eventStartMs)) return false;
       const maxDurationMs = (typeof window !== 'undefined' && typeof window.EVENT_MAX_DURATION === 'number' && window.EVENT_MAX_DURATION > 0)
         ? window.EVENT_MAX_DURATION
-        : (typeof EVENT_MAX_DURATION === 'number' && EVENT_MAX_DURATION > 0 ? EVENT_MAX_DURATION : 90 * 60 * 1000);
+        : (typeof EVENT_MAX_DURATION === 'number' && EVENT_MAX_DURATION > 0 ? EVENT_MAX_DURATION : 105 * 60 * 1000);
       return window._getNow() >= eventStartMs + maxDurationMs;
     }
     window.hasEventDurationElapsed = hasEventDurationElapsed;
@@ -4057,6 +4070,7 @@
         }
 
         const { user } = data;
+        dateEveryoneMode = data.dateEveryone === true;
 
         // Display user data
         // name.textContent = user.FirstName || '(No name)';
