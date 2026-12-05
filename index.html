@@ -993,6 +993,22 @@
   <audio id="alarmAudio" preload="auto" playsinline style="display:none;"></audio>
   <audio id="silentBgAudio" loop playsinline preload="auto" src="data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA" style="display:none;"></audio>
 
+  <div id="messageAlarmOverlay" class="silence-alarm-overlay" role="button" tabindex="0" aria-label="Silence Alarm" style="display:none;">
+    <div class="silence-alarm-content">
+      <div class="silence-alarm-icon" aria-hidden="true">!</div>
+      <div class="silence-alarm-text">Silence Alarm</div>
+    </div>
+  </div>
+
+  <div id="eventMessageDialog" class="find-person-overlay" role="dialog" aria-modal="true" aria-labelledby="eventMessageTitle" style="display:none;">
+    <div class="find-person-dialog">
+      <h2 id="eventMessageTitle" class="find-person-title" style="color:#ff6b6b;">Important event message</h2>
+      <div id="eventMessageText" class="find-person-description" style="margin-top:12px;font-size:1rem;color:#fff;line-height:1.7;white-space:pre-wrap;"></div>
+      <div id="eventMessageAckError" role="alert" style="display:none;color:#ff6b6b;margin-top:12px;"></div>
+      <button id="eventMessageGotIt" class="find-person-btn primary" type="button" style="width:100%;margin-top:20px;">Got it!</button>
+    </div>
+  </div>
+
   <div id="alarmNotice" class="find-person-overlay" role="dialog" aria-modal="true">
     <div class="find-person-dialog">
       <div id="alarmNoticeScrollable" class="subgroup-scrollable">
@@ -1692,7 +1708,96 @@
         || overlayInfo.style.display === 'flex'
         || confirmAttendanceDialog.style.display === 'flex'
         || alarmNotice.style.display === 'flex'
-        || mapOverlay.style.display === 'flex';
+        || mapOverlay.style.display === 'flex'
+        || document.getElementById('messageAlarmOverlay').style.display === 'flex'
+        || document.getElementById('eventMessageDialog').style.display === 'flex';
+    }
+
+    const messageAlarmOverlay = document.getElementById('messageAlarmOverlay');
+    const eventMessageDialog = document.getElementById('eventMessageDialog');
+    const eventMessageText = document.getElementById('eventMessageText');
+    const eventMessageAckError = document.getElementById('eventMessageAckError');
+    const eventMessageGotIt = document.getElementById('eventMessageGotIt');
+    let eventMessagePollInterval = null;
+    let eventMessagePollInFlight = false;
+    let activeEventMessage = null;
+
+    function dismissEventMessageAlarm() {
+      if (!activeEventMessage) return;
+      stopFindPersonAlarm();
+      messageAlarmOverlay.style.display = 'none';
+      eventMessageText.textContent = activeEventMessage.message;
+      eventMessageAckError.style.display = 'none';
+      eventMessageAckError.textContent = '';
+      eventMessageDialog.style.display = 'flex';
+    }
+
+    messageAlarmOverlay.addEventListener('click', dismissEventMessageAlarm);
+    messageAlarmOverlay.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        dismissEventMessageAlarm();
+      }
+    });
+
+    eventMessageGotIt.addEventListener('click', async () => {
+      if (!activeEventMessage || eventMessageGotIt.disabled) return;
+      eventMessageGotIt.disabled = true;
+      eventMessageGotIt.textContent = 'Saving...';
+      eventMessageAckError.style.display = 'none';
+      try {
+        const response = await apiFetch(
+          `/api/users/${encodeURIComponent(uuid)}/messages/${encodeURIComponent(activeEventMessage.messageId)}/acknowledge`,
+          { method: 'POST' },
+        );
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Could not save your acknowledgement.');
+        eventMessageDialog.style.display = 'none';
+        activeEventMessage = null;
+        pollEventMessages();
+      } catch (error) {
+        eventMessageAckError.textContent = error.message || 'Could not save your acknowledgement. Please try again.';
+        eventMessageAckError.style.display = 'block';
+      } finally {
+        eventMessageGotIt.disabled = false;
+        eventMessageGotIt.textContent = 'Got it!';
+      }
+    });
+
+    async function pollEventMessages() {
+      if (!uuid || !currentUser || eventMessagePollInFlight) return;
+      eventMessagePollInFlight = true;
+      try {
+        const response = await apiFetch(`/api/users/${encodeURIComponent(uuid)}/messages`, { cache: 'no-store' });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Could not check for event messages.');
+
+        const nextUser = data.user;
+        if (nextUser && (
+          nextUser.Location !== currentUser.Location
+          || nextUser.EventDate !== currentUser.EventDate
+          || nextUser.EventTime !== currentUser.EventTime
+          || nextUser.Status !== currentUser.Status
+        )) {
+          await loadUser();
+        }
+
+        if (activeEventMessage || !Array.isArray(data.messages) || !data.messages.length) return;
+        if (hasBlockingOverlayOpen()) return;
+        activeEventMessage = data.messages[0];
+        messageAlarmOverlay.style.display = 'flex';
+        startFindPersonAlarm();
+      } catch (error) {
+        console.error('Event message polling failed:', error);
+      } finally {
+        eventMessagePollInFlight = false;
+      }
+    }
+
+    function startEventMessagePolling() {
+      if (eventMessagePollInterval || !uuid) return;
+      pollEventMessages();
+      eventMessagePollInterval = setInterval(pollEventMessages, 5000);
     }
 
     function scheduleSubGroupDialogRetry() {
@@ -4057,6 +4162,7 @@
       }
 
       try {
+        const previousStatus = currentUser && currentUser.Status;
         await ensureConstantsLoaded();
         if (!_slotMsExplicitlySet && typeof window.DATE_DURATION_MAX === 'number') {
           currentSlotMs = window.DATE_DURATION_MAX;
@@ -4174,6 +4280,14 @@
         }
 
         if (user.Status === '1_TICKET_CONFIRMED') {
+          if (previousStatus && (previousStatus === '2_ARRIVED' || previousStatus.startsWith('3_'))) {
+            stopSchedulePolling();
+            _datesFinished = false;
+            _allDatesPast = false;
+            _hadScheduledDates = false;
+            lastKnownDates = null;
+            datesList.innerHTML = '';
+          }
           showCheckinCountdown(user);
           loading.style.display = 'none';
           content.style.display = 'block';
@@ -4205,6 +4319,7 @@
           content.style.display = 'block';
         }
         if (!confirmationClosed && (!user.Status || !user.Status.startsWith('3_'))) startEventCountdown(user);
+        startEventMessagePolling();
 
       } catch (err) {
         msg.className = 'error';
