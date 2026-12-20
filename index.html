@@ -1316,6 +1316,28 @@
     const msg = document.getElementById('message');
     const content = document.getElementById('content');
     const loading = document.querySelector('.loading');
+    let slowLoadingTimer = null;
+
+    function startSlowLoadingWarning() {
+      if (!loading || slowLoadingTimer) return;
+      loading.textContent = 'Loading...';
+      loading.style.color = '#999';
+      slowLoadingTimer = setTimeout(() => {
+        slowLoadingTimer = null;
+        if (loading.style.display === 'none') return;
+        loading.textContent = 'Loading... Internet is slow: try connecting to free venue WIFI';
+        loading.style.color = 'red';
+      }, 4000);
+    }
+
+    function hideLoading() {
+      if (slowLoadingTimer) {
+        clearTimeout(slowLoadingTimer);
+        slowLoadingTimer = null;
+      }
+      if (loading) loading.style.display = 'none';
+    }
+
     const photo = document.getElementById('photo');
     const name = document.getElementById('name');
     const eventTimeEl = document.getElementById('eventTime');
@@ -1943,6 +1965,13 @@
     let allDoneDismissed = false;
     let _datesFinished = false;
     let _firstSchedulePollDone = false; // true after the first poll result is processed
+    function markFirstSchedulePollDone() {
+      if (_firstSchedulePollDone) return;
+      _firstSchedulePollDone = true;
+      const contentEl = document.getElementById('content');
+      hideLoading();
+      if (contentEl) contentEl.style.display = 'block';
+    }
     let _hadScheduledDates = false;     // true once a non-empty dates array has been received
     let _allDatesPast = false;          // true once every non-break date slot has ended
     let _alarmNoticeShownOnce = false;
@@ -3671,6 +3700,7 @@
             _schedPending = true;
             renderDates(data.dates);
             setDatesCalloutVisible(true);
+            markFirstSchedulePollDone();
             maybeShowSubGroupDialog(currentUser);
             return;
           }
@@ -3724,6 +3754,7 @@
             hideAllDoneDialog();
             // Not all done: trigger Instructions dialog if it was waiting for the first poll.
             setDatesCalloutVisible(true);
+            markFirstSchedulePollDone();
             maybeShowSubGroupDialog(currentUser);
           }
 
@@ -3744,13 +3775,7 @@
       finally {
         _schedulePollInFlight = false;
         
-        if (!_firstSchedulePollDone) {
-          _firstSchedulePollDone = true;
-          const loadingEl = document.querySelector('.loading');
-          const contentEl = document.getElementById('content');
-          if (loadingEl) loadingEl.style.display = 'none';
-          if (contentEl) contentEl.style.display = 'block';
-        }
+        markFirstSchedulePollDone();
 
         // Client-side fallback: if the user checked in (2_ARRIVED) but has never
         // received any scheduled dates, and the check-in window has now closed,
@@ -4237,10 +4262,11 @@
     });
 
     async function loadUser() {
+      startSlowLoadingWarning();
       if (!uuid) {
         msg.className = 'error';
         msg.textContent = '✗ UUID is required. Use ?uuid=<user-uuid>';
-        loading.style.display = 'none';
+        hideLoading();
         return;
       }
 
@@ -4357,7 +4383,7 @@
 
         if (!user.EventDate || !user.EventTime) {
           showStatus('error', '\u2717 Event date or time is missing for this profile — please contact the organiser');
-          loading.style.display = 'none';
+          hideLoading();
           content.style.display = 'block';
           return;
         }
@@ -4377,7 +4403,7 @@
             datesList.innerHTML = '';
           }
           showCheckinCountdown(user);
-          loading.style.display = 'none';
+          hideLoading();
           content.style.display = 'block';
         } else if (user.Status === '2_ARRIVED') {
           if (confirmCountdownInterval) { clearInterval(confirmCountdownInterval); confirmCountdownInterval = null; }
@@ -4403,7 +4429,7 @@
           // DO NOT hide loading screen here. Waiting for first schedule poll to complete.
         } else {
           showConfirmCountdown(user);
-          loading.style.display = 'none';
+          hideLoading();
           content.style.display = 'block';
         }
         if (!confirmationClosed && (!user.Status || !user.Status.startsWith('3_'))) startEventCountdown(user);
@@ -4412,7 +4438,7 @@
       } catch (err) {
         msg.className = 'error';
         msg.textContent = `✗ ${err.message}`;
-        loading.style.display = 'none';
+        hideLoading();
         content.style.display = 'block';
       }
     }
