@@ -2647,7 +2647,12 @@
         photoEl.removeAttribute('data-real-src');
         applyMysteryPhotoStyles(photoEl, activeFindPrompt.partner?.sex, '0 auto 24px');
       } else {
-        if (titleEl) titleEl.textContent = 'Find This Person';
+        if (titleEl) {
+          const isFirst = typeof activeFindPrompt.isFirstDate === 'boolean'
+            ? activeFindPrompt.isFirstDate
+            : isUserFirstDate(activeFindPrompt);
+          titleEl.textContent = isFirst ? 'Find This Person' : 'Find Back At Start';
+        }
         
         foundPersonBtn.style.display = 'inline-block';
         if (isInFinalTwentyPercent(activeFindPrompt, currentNow)) {
